@@ -17,6 +17,8 @@
   default `where` in their scope options keep the old SQL when a call passes its own `where`.
   **Response cache:** entries without an explicit `id` are keyed by the SQL text, so those for queries with a
   `where` miss once after the upgrade.
+- `find()` with `responseCache` works with TypeORM's built-in database cache. It used to fail because the
+  required `query` column was not set, and expired entries were never refreshed.
 - With `responseCache`, relations now respect `withDeleted`.
 - `InSubQuery` can select the id of a many-to-one relation (`select: { user: { id: true } }`). It reads the
   foreign key; see the README for the effect on `Not(InSubQuery(...))`.
