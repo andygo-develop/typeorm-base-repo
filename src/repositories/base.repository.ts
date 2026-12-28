@@ -7,6 +7,7 @@ import { EntityTarget } from 'typeorm/common/EntityTarget';
 import { ObjectLiteral } from 'typeorm/common/ObjectLiteral';
 import { FindOptionsRelationsProperty } from 'typeorm/find-options/FindOptionsRelations';
 import { FindOptionsSelect } from 'typeorm/find-options/FindOptionsSelect';
+import { ColumnMetadata } from 'typeorm/metadata/ColumnMetadata';
 import { EntityMetadata } from 'typeorm/metadata/EntityMetadata';
 import { RelationMetadata } from 'typeorm/metadata/RelationMetadata';
 import { JoinAttribute } from 'typeorm/query-builder/JoinAttribute';
@@ -399,11 +400,13 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     return this;
   }
 
-  propertiesToSelect(select: TFindOptions<Entity>['select'], tableAlias?: string): string[] {
-    const {
-      alias: thisAlias,
-      metadata: { relations },
-    } = this;
+  propertiesToSelect(
+    select: TFindOptions<Entity>['select'],
+    tableAlias?: string,
+    joinedAliases: string[] = this.scope.expressionMap.joinAttributes.map((join) => join.alias.name),
+  ): string[] {
+    const { alias: thisAlias, metadata } = this;
+    const { relations } = metadata;
     const alias = tableAlias === undefined ? thisAlias : tableAlias;
     const properties: string[] = [];
     const relationsMetadataByName = new Map<string, RelationMetadata>(relations.map((relation) => [relation.propertyName, relation]));
@@ -411,16 +414,35 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     for (const [propertyOrRelationName, relationSelect] of Object.entries(select)) {
       if (relationsMetadataByName.has(propertyOrRelationName)) {
         const relationMetadata = relationsMetadataByName.get(propertyOrRelationName);
-        const relationRepo = this.getRepository(relationMetadata.inverseRelation.target);
         const relationAlias = `${alias}__${alias}_${relationMetadata.propertyPath}`;
+        const foreignKey = joinedAliases.includes(relationAlias) ? undefined : this.findSelectedForeignKey(relationMetadata, relationSelect);
 
-        properties.push(...relationRepo.propertiesToSelect(relationSelect, relationAlias));
+        if (foreignKey) {
+          properties.push(`"${alias}"."${foreignKey.databaseName}"`);
+        } else {
+          const relationRepo = this.getRepository<IDbEntity>(relationMetadata.inverseEntityMetadata.target);
+
+          properties.push(...relationRepo.propertiesToSelect(relationSelect, relationAlias, joinedAliases));
+        }
       } else {
-        properties.push(`"${alias}"."${propertyOrRelationName}"`);
+        const column = metadata.findColumnWithPropertyName(propertyOrRelationName);
+
+        properties.push(`"${alias}"."${column?.databaseName ?? propertyOrRelationName}"`);
       }
     }
 
     return properties;
+  }
+
+  /** The foreign key that holds the only selected column of a relation, so that it can be read without a join. */
+  protected findSelectedForeignKey(relation: RelationMetadata, relationSelect: any): ColumnMetadata | undefined {
+    if (!(relation.isManyToOne || relation.isOneToOneOwner) || relation.joinColumns.length !== 1) {
+      return undefined;
+    }
+    const [joinColumn] = relation.joinColumns;
+    const selected = Object.keys(relationSelect);
+
+    return selected.length === 1 && selected[0] === joinColumn.referencedColumn.propertyName ? joinColumn : undefined;
   }
 
   setFindOptions(findOptions: TFindOptions<Entity>): this {

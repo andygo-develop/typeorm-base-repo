@@ -279,6 +279,22 @@ const popularAuthors = await userRepo.findBy({
 await userRepo.deleteBy({ status: 'pending', createdAt: LessThan(cutoff) });
 ```
 
+Selecting only the id of a many-to-one relation reads the foreign key from the
+main table, without a join (unless the scope already joins that relation). So the
+sub-query also returns ids of soft-deleted related rows, and `NULL` for rows
+without one. In SQL, `NOT IN` matches nothing once the list contains a `NULL`, so
+filter those rows out when you negate the operator:
+
+```ts
+// Users who are not the author of any post
+const nonAuthors = await userRepo.findBy({
+  id: Not(InSubQuery(postRepo, {
+    select: { user: { id: true } },
+    where: { user: { id: Not(IsNull()) } },
+  })),
+});
+```
+
 ### 4. Batched iteration over large result sets
 
 `findBatchGenerator` paginates a query into fixed-size arrays so you can stream
