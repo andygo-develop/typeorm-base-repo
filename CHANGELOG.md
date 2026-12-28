@@ -19,6 +19,10 @@
   `where` miss once after the upgrade.
 - `find()` with `responseCache` works with TypeORM's built-in database cache. It used to fail because the
   required `query` column was not set, and expired entries were never refreshed.
+- Dates in results cached by `find()` with `responseCache` stay `Date` objects. They used to come back as
+  strings on a cache hit. Entries stored by earlier versions still return strings until they expire.
+  **Shared caches:** 4.1.0 and older read a date stored by this version as an object, so avoid running both
+  versions against the same cache, or clear it if you roll back.
 - With `responseCache`, relations now respect `withDeleted`.
 - `InSubQuery` can select the id of a many-to-one relation (`select: { user: { id: true } }`). It reads the
   foreign key; see the README for the effect on `Not(InSubQuery(...))`.

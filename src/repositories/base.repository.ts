@@ -29,7 +29,7 @@ import {
 } from '../types/repositories.types';
 
 import {
-  mergeDeep, mergeDeepObjectsOnly, uniqParamCounter,
+  mergeDeep, mergeDeepObjectsOnly, parseWithDates, stringifyWithDates, uniqParamCounter,
 } from '../functions';
 
 export { mergeDeepObjectsOnly };
@@ -660,7 +660,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
           query: id,
           duration: ttl,
           time: Date.now(),
-          result: JSON.stringify(result),
+          result: stringifyWithDates(result),
         },
         savedCache,
         undefined,
@@ -669,7 +669,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
       return result;
     }
 
-    return JSON.parse(savedCache.result);
+    return parseWithDates(savedCache.result);
   }
 
   protected scopeQuery(scope: SelectQueryBuilder<Entity>): string {
