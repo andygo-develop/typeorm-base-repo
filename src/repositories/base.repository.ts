@@ -7,6 +7,7 @@ import { EntityTarget } from 'typeorm/common/EntityTarget';
 import { ObjectLiteral } from 'typeorm/common/ObjectLiteral';
 import { FindOptionsRelationsProperty } from 'typeorm/find-options/FindOptionsRelations';
 import { FindOptionsSelect } from 'typeorm/find-options/FindOptionsSelect';
+import { ColumnMetadata } from 'typeorm/metadata/ColumnMetadata';
 import { EntityMetadata } from 'typeorm/metadata/EntityMetadata';
 import { RelationMetadata } from 'typeorm/metadata/RelationMetadata';
 import { JoinAttribute } from 'typeorm/query-builder/JoinAttribute';
@@ -180,6 +181,9 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
         id: <any>InSubQuery(this, {}, hasOrderBy),
       });
 
+      // withArchived is only for the outer query, as the sub-query already filters the rows. Relations follow this scope.
+      repo.scopeOptions.withDeleted = this.scopeOptions.withDeleted;
+
       if (hasOrderBy) {
         for (const [key, sortDirection] of Object.entries(allOrderBys)) {
           if (typeof sortDirection === 'string') {
@@ -193,7 +197,19 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
       return repo.findCached(queryOptions);
     }
 
-    return this.createScoped(queryOptions).findCached(options);
+    const scoped = this.createScoped(queryOptions);
+
+    // A default `where` of the repository is merged with the one of the call in findCached(), so it needs both.
+    if (this.scopeOptions.where !== undefined) {
+      return scoped.findCached(options);
+    }
+
+    // createScoped() has already put `where` on the scope; passing it again would repeat every condition.
+    const restOptions = { ...options };
+
+    delete restOptions.where;
+
+    return scoped.findCached(restOptions);
   }
 
   findBy(where?: TFindOptions<Entity>['where']) {
@@ -353,6 +369,8 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
   ): this {
     const newObject = <this> Object.create(this);
 
+    // Object.create() shares scopeOptions with the parent, so copy it before writing to it.
+    newObject.scopeOptions = { ...this.scopeOptions };
     newObject.createScopedOptions = [...this.createScopedOptions, scopeOptions];
 
     const { select, extendSelect, skipVirtualColumns, wrapWithSubquery, ...restScopeOptions } = scopeOptions;
@@ -368,6 +386,10 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     }
     if (wrapWithSubquery !== undefined) {
       newObject.scopeOptions.wrapWithSubquery = wrapWithSubquery
+    }
+    if (scopeOptions.withDeleted !== undefined) {
+      // Relations are loaded by separate queries, which read withDeleted from the find options.
+      newObject.scopeOptions.withDeleted = scopeOptions.withDeleted;
     }
     scopesMap.set(newObject, newScope);
 
@@ -387,11 +409,13 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     return this;
   }
 
-  propertiesToSelect(select: TFindOptions<Entity>['select'], tableAlias?: string): string[] {
-    const {
-      alias: thisAlias,
-      metadata: { relations },
-    } = this;
+  propertiesToSelect(
+    select: TFindOptions<Entity>['select'],
+    tableAlias?: string,
+    joinedAliases: string[] = this.scope.expressionMap.joinAttributes.map((join) => join.alias.name),
+  ): string[] {
+    const { alias: thisAlias, metadata } = this;
+    const { relations } = metadata;
     const alias = tableAlias === undefined ? thisAlias : tableAlias;
     const properties: string[] = [];
     const relationsMetadataByName = new Map<string, RelationMetadata>(relations.map((relation) => [relation.propertyName, relation]));
@@ -399,16 +423,35 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     for (const [propertyOrRelationName, relationSelect] of Object.entries(select)) {
       if (relationsMetadataByName.has(propertyOrRelationName)) {
         const relationMetadata = relationsMetadataByName.get(propertyOrRelationName);
-        const relationRepo = this.getRepository(relationMetadata.inverseRelation.target);
         const relationAlias = `${alias}__${alias}_${relationMetadata.propertyPath}`;
+        const foreignKey = joinedAliases.includes(relationAlias) ? undefined : this.findSelectedForeignKey(relationMetadata, relationSelect);
 
-        properties.push(...relationRepo.propertiesToSelect(relationSelect, relationAlias));
+        if (foreignKey) {
+          properties.push(`"${alias}"."${foreignKey.databaseName}"`);
+        } else {
+          const relationRepo = this.getRepository<IDbEntity>(relationMetadata.inverseEntityMetadata.target);
+
+          properties.push(...relationRepo.propertiesToSelect(relationSelect, relationAlias, joinedAliases));
+        }
       } else {
-        properties.push(`"${alias}"."${propertyOrRelationName}"`);
+        const column = metadata.findColumnWithPropertyName(propertyOrRelationName);
+
+        properties.push(`"${alias}"."${column?.databaseName ?? propertyOrRelationName}"`);
       }
     }
 
     return properties;
+  }
+
+  /** The foreign key that holds the only selected column of a relation, so that it can be read without a join. */
+  protected findSelectedForeignKey(relation: RelationMetadata, relationSelect: any): ColumnMetadata | undefined {
+    if (!(relation.isManyToOne || relation.isOneToOneOwner) || relation.joinColumns.length !== 1) {
+      return undefined;
+    }
+    const [joinColumn] = relation.joinColumns;
+    const selected = Object.keys(relationSelect);
+
+    return selected.length === 1 && selected[0] === joinColumn.referencedColumn.propertyName ? joinColumn : undefined;
   }
 
   setFindOptions(findOptions: TFindOptions<Entity>): this {
@@ -635,7 +678,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
   protected async loadRelations(entities: Entity[], cacheIdPrefix: string, options?: TFindOptions<Entity>) {
     const relationsMetadata = this.metadata.relations;
     const {
-      select, responseCache, relations, withDeleted,
+      select, responseCache, relations, withDeleted = this.scopeOptions.withDeleted,
     } = options;
 
     if (entities.length === 0 || !relations || Object.keys(relations).length === 0) {
@@ -656,7 +699,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
           relations: relations[propertyName],
         };
 
-        const repo = this.getRepository(relationMetadata.type).setFindOptions({ ...relationOptions, relations: undefined });
+        const repo = this.getRepository<IDbEntity>(relationMetadata.type, undefined, { withDeleted });
         const scope = repo.prepareFindScope();
         const relationIdLoader = new RelationIdLoader(this.manager.dataSource, this.manager.queryRunner);
         const cacheId = relationOptions.responseCache?.id ?? `${cacheIdPrefix}#${propertyName}`;
