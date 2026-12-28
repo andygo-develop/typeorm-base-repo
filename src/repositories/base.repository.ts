@@ -181,6 +181,9 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
         id: <any>InSubQuery(this, {}, hasOrderBy),
       });
 
+      // withArchived is only for the outer query, as the sub-query already filters the rows. Relations follow this scope.
+      repo.scopeOptions.withDeleted = this.scopeOptions.withDeleted;
+
       if (hasOrderBy) {
         for (const [key, sortDirection] of Object.entries(allOrderBys)) {
           if (typeof sortDirection === 'string') {
@@ -366,6 +369,8 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
   ): this {
     const newObject = <this> Object.create(this);
 
+    // Object.create() shares scopeOptions with the parent, so copy it before writing to it.
+    newObject.scopeOptions = { ...this.scopeOptions };
     newObject.createScopedOptions = [...this.createScopedOptions, scopeOptions];
 
     const { select, extendSelect, skipVirtualColumns, wrapWithSubquery, ...restScopeOptions } = scopeOptions;
@@ -381,6 +386,10 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
     }
     if (wrapWithSubquery !== undefined) {
       newObject.scopeOptions.wrapWithSubquery = wrapWithSubquery
+    }
+    if (scopeOptions.withDeleted !== undefined) {
+      // Relations are loaded by separate queries, which read withDeleted from the find options.
+      newObject.scopeOptions.withDeleted = scopeOptions.withDeleted;
     }
     scopesMap.set(newObject, newScope);
 
@@ -669,7 +678,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
   protected async loadRelations(entities: Entity[], cacheIdPrefix: string, options?: TFindOptions<Entity>) {
     const relationsMetadata = this.metadata.relations;
     const {
-      select, responseCache, relations, withDeleted,
+      select, responseCache, relations, withDeleted = this.scopeOptions.withDeleted,
     } = options;
 
     if (entities.length === 0 || !relations || Object.keys(relations).length === 0) {
@@ -690,7 +699,7 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
           relations: relations[propertyName],
         };
 
-        const repo = this.getRepository(relationMetadata.type).setFindOptions({ ...relationOptions, relations: undefined });
+        const repo = this.getRepository<IDbEntity>(relationMetadata.type, undefined, { withDeleted });
         const scope = repo.prepareFindScope();
         const relationIdLoader = new RelationIdLoader(this.manager.dataSource, this.manager.queryRunner);
         const cacheId = relationOptions.responseCache?.id ?? `${cacheIdPrefix}#${propertyName}`;

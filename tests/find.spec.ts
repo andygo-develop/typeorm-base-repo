@@ -2,7 +2,7 @@ import { DataSource, MoreThan } from 'typeorm';
 
 import { BaseRepository } from '../src/repositories/base.repository';
 
-import { User } from './entities';
+import { Post, User } from './entities';
 import {
   captureSelects, createTestDataSource, seed, useMemoryCache,
 } from './helpers';
@@ -12,11 +12,14 @@ const occurrences = (sql: string, part: string) => sql.split(part).length - 1;
 describe('find()', () => {
   let dataSource: DataSource;
   let userRepo: BaseRepository<User>;
+  let postRepo: BaseRepository<Post>;
+  let seeded: Awaited<ReturnType<typeof seed>>;
 
   beforeEach(async () => {
     dataSource = await createTestDataSource();
     userRepo = new BaseRepository(dataSource.getRepository(User));
-    await seed(dataSource);
+    postRepo = new BaseRepository(dataSource.getRepository(Post));
+    seeded = await seed(dataSource);
   });
 
   describe('where', () => {
@@ -96,6 +99,71 @@ describe('find()', () => {
 
       expect((await repo.find()).map(({ age }) => age)).toEqual([30]);
       expect((await repo.find({ where: { age: 25 } })).map(({ age }) => age)).toEqual([25]);
+    });
+  });
+
+  describe('scope options', () => {
+    it('do not leak from a call into the repository', async () => {
+      await userRepo.find({ select: { id: true } });
+
+      const user = await userRepo.findOneBy({ age: 25 });
+
+      expect(user.email).toBe('bob@example.com');
+    });
+
+    it('do not leak from a scoped copy into its parent', async () => {
+      const { withArchived } = userRepo;
+
+      expect(withArchived.getScopeOptions().withDeleted).toBe(true);
+      expect(userRepo.getScopeOptions().withDeleted).toBeUndefined();
+
+      await userRepo.softDelete(seeded.users.alice.id);
+      const [post] = await postRepo.find({ where: { views: 5 }, relations: { user: true } });
+
+      expect(post.user).toBeNull();
+    });
+  });
+
+  describe('soft-deleted relations', () => {
+    const options = { where: { views: 5 }, relations: { user: true } };
+
+    beforeEach(async () => {
+      await userRepo.softDelete(seeded.users.alice.id);
+    });
+
+    it('are loaded by withArchived', async () => {
+      const [post] = await postRepo.withArchived.find(options);
+
+      expect(post.user?.email).toBe('alice@example.com');
+    });
+
+    it.each([
+      ['the withArchived scope', () => postRepo.withArchived.find({ ...options, responseCache: { id: 'p', ttl: 1000 } })],
+      ['the withDeleted option', () => postRepo.find({ ...options, withDeleted: true, responseCache: { id: 'p', ttl: 1000 } })],
+    ])('are loaded with responseCache through %s', async (_, find) => {
+      const cache = useMemoryCache(dataSource);
+
+      try {
+        const [post] = await find();
+
+        expect(post.user?.email).toBe('alice@example.com');
+      } finally {
+        cache.restore();
+      }
+    });
+
+    it.each([
+      ['hidden without withArchived', () => postRepo, null],
+      ['loaded with withArchived', () => postRepo.withArchived, 'alice@example.com'],
+    ])('are %s when wrapWithSubquery is used', async (_, getRepo, expected) => {
+      // The join on editor makes find() take the sub-query path.
+      const scoped = getRepo().createScoped({ relations: { editor: true }, relationLoadStrategy: 'join' });
+
+      expect(scoped.hasJoins()).toBe(true);
+
+      const [post] = await scoped.find({ ...options, wrapWithSubquery: true });
+
+      expect(post.user?.email ?? null).toBe(expected);
     });
   });
 });
