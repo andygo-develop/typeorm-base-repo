@@ -89,4 +89,49 @@ describe('responseCache with the database cache', () => {
     expect(users.map(({ age }) => age)).toEqual([25]);
     expect(total).toBe(1);
   });
+
+  describe('dates', () => {
+    const find = async () => {
+      const [user] = await userRepo.find({
+        where: { age: 25 },
+        relations: { posts: true },
+        responseCache: { id: 'bob', ttl, relations: { posts: { id: 'bob:posts', ttl } } },
+      });
+
+      return user;
+    };
+
+    it('are the same on a hit as on a miss, also in relations', async () => {
+      const miss = await find();
+      const hit = await find();
+
+      expect(miss.createdAt).toBeInstanceOf(Date);
+      expect(hit.createdAt).toEqual(miss.createdAt);
+      expect(hit.posts[0].createdAt).toBeInstanceOf(Date);
+      expect(hit.posts[0].createdAt).toEqual(miss.posts[0].createdAt);
+      expect(hit.deletedAt).toBeNull();
+    });
+
+    it('leave strings that look like dates alone', async () => {
+      await userRepo.update({ age: 25 }, { email: '2026-01-02T03:04:05.000Z' });
+      await find();
+
+      expect((await find()).email).toBe('2026-01-02T03:04:05.000Z');
+    });
+
+    it('do not prevent reading entries stored by earlier versions', async () => {
+      await dataSource.queryResultCache.storeInCache({
+        identifier: 'bob',
+        query: 'bob',
+        time: Date.now(),
+        duration: ttl,
+        result: JSON.stringify([{ id: 2, email: 'old@example.com', createdAt: '2026-01-02T03:04:05.000Z' }]),
+      }, undefined);
+
+      const user = await find();
+
+      expect(user.email).toBe('old@example.com');
+      expect(user.createdAt).toBe('2026-01-02T03:04:05.000Z');
+    });
+  });
 });

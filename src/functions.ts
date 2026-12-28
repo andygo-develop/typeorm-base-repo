@@ -46,3 +46,19 @@ export function mergeDeepObjectsOnly(...objects: any[]) {
     return prev;
   }, {});
 }
+
+const DATE_KEY = '__typeormBaseRepoDate';
+
+/** JSON.stringify() that marks dates, so that parseWithDates() can restore them. */
+export function stringifyWithDates(value: any): string {
+  // Date has a toJSON(), so `item` is already a string here; the original is on `this`.
+  return JSON.stringify(value, function replacer(key, item) {
+    const original = this[key];
+
+    return original instanceof Date && item !== null ? { [DATE_KEY]: item } : item;
+  });
+}
+
+export function parseWithDates(json: string): any {
+  return JSON.parse(json, (_, item) => (typeof item?.[DATE_KEY] === 'string' ? new Date(item[DATE_KEY]) : item));
+}
