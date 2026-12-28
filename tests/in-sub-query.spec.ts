@@ -1,6 +1,6 @@
 // noinspection DuplicatedCode
 
-import { DataSource } from 'typeorm';
+import { DataSource, IsNull, MoreThan, Not } from 'typeorm';
 
 import { InSubQuery, RepositoryFor } from '../src';
 
@@ -53,6 +53,79 @@ describe('InSubQuery operator', () => {
       'bob@example.com',
     ]);
     expect(users.carol.id).toBeDefined();
+  });
+
+  describe('select', () => {
+    const emails = (users: User[]) => users.map(({ email }) => email).sort();
+
+    // Alice edits Bob's post; the other posts have no editor.
+    async function seedWithEditor() {
+      const { users } = await seed(dataSource);
+
+      await dataSource.getRepository(Post).update({ title: 'Bob post' }, { editorId: users.alice.id });
+
+      return users;
+    }
+
+    it('selects the foreign key for the id of a relation that is not joined', async () => {
+      await seed(dataSource);
+
+      const authors = await userRepo.findBy({
+        id: InSubQuery(postRepo.createScopedBy({ views: MoreThan(10) }), { select: { user: { id: true } } }),
+      });
+
+      expect(emails(authors)).toEqual(['alice@example.com']);
+    });
+
+    it('supports the README form, where the scope itself is narrowed with select()', async () => {
+      await seed(dataSource);
+
+      const authorIds = postRepo.createScopedBy({ views: MoreThan(10) }).select({ user: { id: true } });
+      const authors = await userRepo.findBy({ id: InSubQuery(authorIds, { select: { user: { id: true } } }) });
+
+      expect(emails(authors)).toEqual(['alice@example.com']);
+    });
+
+    it('selects from the join when the relation is already joined', async () => {
+      const { users } = await seed(dataSource);
+      const scope = postRepo.createScopedBy({ user: { age: 25 } });
+
+      expect(scope.propertiesToSelect({ user: { id: true } })).toEqual(['"Post__Post_user"."id"']);
+
+      const authors = await userRepo.findBy({ id: InSubQuery(scope, { select: { user: { id: true } } }) });
+
+      expect(authors.map(({ id }) => id)).toEqual([users.bob.id]);
+    });
+
+    it('supports a relation without an inverse side', async () => {
+      await seedWithEditor();
+
+      const editors = await userRepo.findBy({ id: InSubQuery(postRepo, { select: { editor: { id: true } } }) });
+
+      expect(emails(editors)).toEqual(['alice@example.com']);
+    });
+
+    it('uses the database column name of a property', async () => {
+      await seedWithEditor();
+
+      const editors = await userRepo.findBy({ id: InSubQuery(postRepo, { select: { editorId: true } }) });
+
+      expect(emails(editors)).toEqual(['alice@example.com']);
+    });
+
+    it('needs NULL foreign keys filtered out when negated, as documented in the README', async () => {
+      await seedWithEditor();
+
+      const unfiltered = await userRepo.findBy({
+        id: Not(InSubQuery(postRepo, { select: { editor: { id: true } } })),
+      });
+      const filtered = await userRepo.findBy({
+        id: Not(InSubQuery(postRepo, { select: { editor: { id: true } }, where: { editor: { id: Not(IsNull()) } } })),
+      });
+
+      expect(unfiltered).toEqual([]);
+      expect(emails(filtered)).toEqual(['bob@example.com', 'carol@example.com']);
+    });
   });
 });
 
