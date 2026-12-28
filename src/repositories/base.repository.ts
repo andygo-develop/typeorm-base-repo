@@ -649,17 +649,20 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
 
     const savedCache = await this.queryResultCache.getFromCache({ identifier: id, duration: ttl });
 
-    if (savedCache === undefined) {
+    // The database cache keeps expired entries, so check the age here.
+    if (!savedCache || this.queryResultCache.isExpired(savedCache)) {
       const result = await handler();
 
       await this.queryResultCache.storeInCache(
         {
           identifier: id,
+          // The database cache requires a query; entries are looked up by identifier.
+          query: id,
           duration: ttl,
           time: Date.now(),
           result: JSON.stringify(result),
         },
-        undefined,
+        savedCache,
         undefined,
       );
 

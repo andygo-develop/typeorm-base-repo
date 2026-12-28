@@ -93,6 +93,7 @@ export function useMemoryCache(dataSource: DataSource) {
   Object.assign(dataSource, {
     queryResultCache: {
       getFromCache: async ({ identifier }: any) => entries.get(identifier),
+      isExpired: ({ time, duration }: any) => time + duration < Date.now(),
       storeInCache: async (options: any) => {
         entries.set(options.identifier, options);
       },
