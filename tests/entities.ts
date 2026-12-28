@@ -3,6 +3,7 @@ import {
   CreateDateColumn,
   DeleteDateColumn,
   Entity,
+  JoinColumn,
   JoinTable,
   ManyToMany,
   ManyToOne,
@@ -66,6 +67,15 @@ export class Post implements IDbEntity {
 
   @ManyToOne('User', 'posts')
   user: User;
+
+  // Column name differs from the property name.
+  @Column({ name: 'editor_id', nullable: true })
+  editorId?: number;
+
+  // No inverse side.
+  @ManyToOne('User')
+  @JoinColumn({ name: 'editor_id' })
+  editor?: User;
 }
 
 @Entity()

@@ -193,7 +193,19 @@ export class BaseRepository<Entity extends IDbEntity> extends Repository<Entity>
       return repo.findCached(queryOptions);
     }
 
-    return this.createScoped(queryOptions).findCached(options);
+    const scoped = this.createScoped(queryOptions);
+
+    // A default `where` of the repository is merged with the one of the call in findCached(), so it needs both.
+    if (this.scopeOptions.where !== undefined) {
+      return scoped.findCached(options);
+    }
+
+    // createScoped() has already put `where` on the scope; passing it again would repeat every condition.
+    const restOptions = { ...options };
+
+    delete restOptions.where;
+
+    return scoped.findCached(restOptions);
   }
 
   findBy(where?: TFindOptions<Entity>['where']) {
